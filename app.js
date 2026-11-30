@@ -95,13 +95,20 @@
   }
 
   // Separate storage preserves the original whole-day rest format and old backups.
+  const DAY_TYPES = {
+    active: { label: 'Active', icon: '' },
+    rest: { label: 'Rest', icon: '💤' },
+    sore: { label: 'Sore', icon: '😣' },
+    injury: { label: 'Injury', icon: '🩹' },
+    travel: { label: 'Travel', icon: '✈️' }
+  };
   function cleanRecovery(v) {
     const out = {};
     if (v && typeof v === 'object') for (const [d, row] of Object.entries(v)) {
       if (!okDay(d) || !row || typeof row !== 'object') continue;
       const clean = {};
       for (const [id, status] of Object.entries(row)) {
-        if (ID_RE.test(id) && ['active', 'rest', 'sore'].includes(status)) clean[id] = status;
+        if (ID_RE.test(id) && typeof status === 'string' && Object.hasOwn(DAY_TYPES, status)) clean[id] = status;
       }
       if (Object.keys(clean).length) out[d] = clean;
     }
@@ -119,9 +126,9 @@
   let dayGoals = cleanDayGoals(read(K.dayGoals, {}));
   let rest = cleanRest(read(K.rest, null));
   let recovery = cleanRecovery(read(K.recovery, null));
-  const recoveryFor = (id, d) => recovery[d]?.[id] || (rest.days.includes(d) ? 'rest' : 'active');
+  const recoveryFor = (id, d) => (Object.hasOwn(recovery[d] || {}, id) ? recovery[d][id] : null) || (rest.days.includes(d) ? 'rest' : 'active');
   const isRecovery = (id, d) => recoveryFor(id, d) !== 'active';
-  const recoveryLabel = status => status === 'sore' ? '🩹 Injury / sore day' : status === 'rest' ? '💤 Rest day' : 'Active';
+  const recoveryLabel = status => DAY_TYPES[status].label;
   const isRest = d => events.length > 0 && events.every(e => isRecovery(e.id, d));
   const restConflict = (id, d) => [...new Set([...rest.days, ...Object.keys(recovery)])]
     .find(r => r !== d && recoveryFor(id, r) === 'rest' && Math.abs(daysBetween(r, d)) < rest.every) || null;
@@ -330,8 +337,8 @@
       const row = el('div', 'row'); row.append(done);
       for (const n of btnsOf(ev)) { const b = el('button', 'add', '+' + n); b.dataset.n = n; row.append(b); }
       const minus = el('button', 'add minus', '−1'); minus.dataset.n = -1; minus.setAttribute('aria-label', 'Minus 1'); row.append(minus);
-      const recoveryBtn = el('button', 'recovery-btn', 'Rest / injury');
-      recoveryBtn.setAttribute('aria-label', 'Rest / injury: ' + ev.name);
+      const recoveryBtn = el('button', 'recovery-btn', 'Day type');
+      recoveryBtn.setAttribute('aria-label', 'Day type: ' + ev.name);
       title.append(recoveryBtn);
       sec.append(top, bar, row);
       wrap.append(sec);
@@ -361,7 +368,7 @@
     doneBtn.hidden = true;
     const recovering = isRecovery(ev.id, today);
     sec.classList.toggle('recovering', recovering);
-    sec.querySelector('.recovery-btn').textContent = recovering ? recoveryLabel(recoveryFor(ev.id, today)) : 'Rest / injury';
+    sec.querySelector('.recovery-btn').textContent = recovering ? recoveryLabel(recoveryFor(ev.id, today)) : 'Day type';
     if (g && !mins && !weekly && !recovering) {
       // sets already done (what you actually did), then the rest of the goal re-planned
       const done = setsDone(ev.id, today), plan = splitSets(Math.max(0, g - n), maxSet[ev.id]);
@@ -519,7 +526,7 @@
     for (const ev of events) {
       const n = v[ev.id] || 0;
       // weekly goals: every day logged that week shares the week's color, so meeting the goal turns them all green
-      if (isRecovery(ev.id, d)) b.append(el('span', 'h recovery-cell', recoveryFor(ev.id, d) === 'sore' ? '🩹' : '💤'));
+      if (isRecovery(ev.id, d)) b.append(el('span', 'h recovery-cell', DAY_TYPES[recoveryFor(ev.id, d)].icon));
       else if (isWeekly(ev.id)) { const w = weekTotal(ev.id, d, today); b.append(stripe(ev, n, w.goal, w.sum)); }
       else b.append(stripe(ev, n, goalOn(ev.id, d)));
     }
@@ -679,7 +686,7 @@
       r.append(dot, nm, minus, inp, plus, el('span', 'u', ev.unit === 'min' ? 'min' : ''));
       const status = el('select', 'recovery-select');
       status.setAttribute('aria-label', ev.name + ' recovery');
-      for (const value of ['active', 'rest', 'sore']) {
+      for (const value of Object.keys(DAY_TYPES)) {
         const option = el('option', null, recoveryLabel(value)); option.value = value;
         option.disabled = value === 'rest' && recoveryFor(ev.id, d) !== 'rest' && !!restConflict(ev.id, d);
         status.append(option);
@@ -688,7 +695,7 @@
       const label = el('label', 'recovery-choice', ev.name + ': '); label.append(status);
       const group = el('div', 'recovery-group'); group.append(r, label);
       const clash = restConflict(ev.id, d);
-      if (clash) group.append(el('p', 'hint', `Rest day nearby: ${pretty(clash)}. Injury / sore days are always available.`));
+      if (clash) group.append(el('p', 'hint', `Rest day nearby: ${pretty(clash)}. Sore, Injury, and Travel are always available.`));
       return group;
     }));
     $('edlg').showModal();
