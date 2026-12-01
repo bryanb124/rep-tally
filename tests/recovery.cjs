@@ -23,6 +23,28 @@ const assert = require('node:assert/strict');
   };
   const streak = async n => assert.equal(await page.locator('#streak').textContent(), '🔥 '+n);
   const choose = async (id,value) => page.locator(`[data-ex="${id}"].er`).locator('..').locator('select').selectOption(value);
+  // A goal mode change only applies to today and later, even across reloads.
+  const fixedGoal = {d:'2026-11-22',n:10,every:'never',per:'day'};
+  const partialDay = {'rep-tally-v1': [{d:'2026-11-23',ex:'push',n:5,t:1}]};
+  const changeMode = async mode => {
+    await page.locator('.ex[data-ex="push"] .goal').click();
+    await page.locator('#g-per button[data-v="' + mode + '"]').click();
+    await page.locator('#g-save').click();
+    await page.reload();
+  };
+  await seed({}, undefined, {...partialDay, 'rep-tally-goals-v1': {push:fixedGoal}});
+  await streak(0);
+  await changeMode('week');
+  await streak(0);
+  await seed({}, undefined, {
+    ...partialDay,
+    'rep-tally-goals-v1': {push:{...fixedGoal,per:'week'}},
+    'rep-tally-daygoals-v1': {'2026-11-23':{push:10}},
+    'rep-tally-daygoal-modes-v1': {'2026-11-23':{push:'week'}}
+  });
+  await streak(1);
+  await changeMode('day');
+  await streak(1);
   await seed({'2026-11-23':{push:'sore',squat:'rest'}}); await streak(1);
   await page.locator('.ex[data-ex="push"] .recovery-btn').click();
   await choose('push','sore'); await choose('squat','sore'); await page.locator('#ed-save').click();

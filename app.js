@@ -24,7 +24,7 @@
 
   // =============================== storage: keys and formats never change, so old data and backups keep working ===============================
   const K = { events: 'rep-tally-events-v1', log: 'rep-tally-v1', max: 'rep-tally-maxset-v1', goals: 'rep-tally-goals-v1',
-              dayGoals: 'rep-tally-daygoals-v1', records: 'rep-tally-records-v1', backup: 'rep-tally-lastbackup-v1', recovery: 'rep-tally-recovery-v1', rest: 'rep-tally-rest-v1' };
+              dayGoalModes: 'rep-tally-daygoal-modes-v1', dayGoals: 'rep-tally-daygoals-v1', records: 'rep-tally-records-v1', backup: 'rep-tally-lastbackup-v1', recovery: 'rep-tally-recovery-v1', rest: 'rep-tally-rest-v1' };
   const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
   const pendingWrites = new Map();
   function warnBeforeLeaving(e) {
@@ -51,7 +51,7 @@
     if (!pendingWrites.size) { bkStatus(); renderNudge(); toast('Changes saved'); }
   };
   $('save-backup').onclick = () => doBackup();
-  const save = (...what) => { for (const w of what) write(K[w], { events: allEvents, log, max: maxSet, goals, dayGoals, rest, recovery }[w]); };
+  const save = (...what) => { for (const w of what) write(K[w], { events: allEvents, log, max: maxSet, goals, dayGoals, dayGoalModes, rest, recovery }[w]); };
 
   const MAX_EVENTS = 9;
   const PALETTE = ['#ff7a45', '#3ec7a0', '#5b9dff', '#c084fc', '#f472b6', '#facc15', '#22d3ee', '#a3e635', '#fb923c'];
@@ -148,6 +148,20 @@
   let maxSet = cleanMax(read(K.max, {}), allEvents);
   let goals = cleanGoals(read(K.goals, {}), allEvents);
   let dayGoals = cleanDayGoals(read(K.dayGoals, {}));
+  // Older snapshots only stored amounts. Freeze their existing interpretation once.
+  function loadDayGoalModes(saved) {
+    const modes = {};
+    for (const [day, amounts] of Object.entries(dayGoals)) {
+      modes[day] = Object.fromEntries(Object.keys(amounts).map(id => {
+        const mode = saved?.[day]?.[id];
+        return [id, mode === 'day' || mode === 'week' ? mode : goals[id]?.per === 'week' ? 'week' : 'day'];
+      }));
+    }
+    return modes;
+  }
+  const savedDayGoalModes = read(K.dayGoalModes, {});
+  let dayGoalModes = loadDayGoalModes(savedDayGoalModes);
+
   let rest = cleanRest(read(K.rest, null));
   let recovery = cleanRecovery(read(K.recovery, null));
   const recoveryFor = (id, d) => (Object.hasOwn(recovery[d] || {}, id) ? recovery[d][id] : null) || (rest.days.includes(d) ? 'rest' : 'active');
@@ -156,6 +170,7 @@
   const isRest = d => events.length > 0 && events.every(e => isRecovery(e.id, d));
   const restConflict = (id, d) => [...new Set([...rest.days, ...Object.keys(recovery)])]
     .find(r => r !== d && recoveryFor(id, r) === 'rest' && Math.abs(daysBetween(r, d)) < rest.every) || null;
+  if (JSON.stringify(savedDayGoalModes) !== JSON.stringify(dayGoalModes)) save('dayGoalModes');
   save('events');
 
   const evById = id => allEvents.find(e => e.id === id);
@@ -204,6 +219,7 @@
   const goalFor = (id, day = dayKey()) => goalValue(goals[id], id, day);
   const goalOn = (id, d) => (dayGoals[d] && Number.isInteger(dayGoals[d][id])) ? dayGoals[d][id] : 0;
   const isWeekly = id => !!(goals[id] && goals[id].per === 'week');
+  const wasWeekly = (id, d, today = dayKey()) => d === today ? isWeekly(id) : dayGoalModes[d]?.[id] === 'week';
   function weekSum(id, d, tot = totalsFor(id)) {           // Sunday through d
     let sum = 0;
     for (let x = weekStart(d); x <= d; x = shiftDay(x, 1)) sum += tot[x] || 0;
@@ -213,7 +229,7 @@
   function weekTotal(id, d, today = dayKey()) {
     const start = weekStart(d), end = shiftDay(start, 6), last = end < today ? end : today;
     let goal = 0;
-    for (let x = last; x >= start && !goal; x = shiftDay(x, -1)) goal = goalOn(id, x);
+    for (let x = last; x >= start && !goal; x = shiftDay(x, -1)) if (wasWeekly(id, x, today)) goal = goalOn(id, x);
     return { sum: weekSum(id, last), goal };
   }
   // A month-based goal grows on its start day-of-month, clamped to the month's last day
@@ -271,7 +287,15 @@
   }
   function snapshotToday() {                               // remember today's goals so this day keeps its colors later
     const d = dayKey(), cur = {};
-    for (const e of events) cur[e.id] = goalFor(e.id, d);
+    const modes = {};
+    for (const e of events) {
+      cur[e.id] = goalFor(e.id, d);
+      modes[e.id] = isWeekly(e.id) ? 'week' : 'day';
+    }
+    if (JSON.stringify(dayGoalModes[d] || {}) !== JSON.stringify(modes)) {
+      dayGoalModes[d] = modes;
+      save('dayGoalModes');
+    }
     if (JSON.stringify(dayGoals[d] || {}) !== JSON.stringify(cur)) { dayGoals[d] = cur; save('dayGoals'); }
   }
 
@@ -475,14 +499,14 @@
   function dayDone(d, today) {
     const v = byDay[d] || {};
     const withGoal = (d === today ? events.map(e => [e.id, goalFor(e.id, d)]) : allEvents.map(e => [e.id, goalOn(e.id, d)]))
-      .filter(([id, g]) => g > 0 && !isWeekly(id));
+      .filter(([id, g]) => g > 0 && !wasWeekly(id, d, today));
     if (withGoal.length) return withGoal.every(([id, g]) => (v[id] || 0) >= g || isRecovery(id, d))
       && withGoal.some(([id, g]) => (v[id] || 0) >= g);
     return Object.values(v).some(n => n > 0);
   }
   function dayExcused(d, today) {
     const withGoal = (d === today ? events.map(e => [e.id, goalFor(e.id, d)]) : allEvents.map(e => [e.id, goalOn(e.id, d)]))
-      .filter(([id, g]) => g > 0 && !isWeekly(id));
+      .filter(([id, g]) => g > 0 && !wasWeekly(id, d, today));
     return withGoal.length ? withGoal.every(([id, g]) => dayTotal(id, d) >= g || isRecovery(id, d)) : isRest(d);
   }
   let streakInfo = { n: 0, todayDone: false };
@@ -552,7 +576,7 @@
       const n = v[ev.id] || 0;
       // weekly goals: every day logged that week shares the week's color, so meeting the goal turns them all green
       if (isRecovery(ev.id, d)) b.append(el('span', 'h recovery-cell', DAY_TYPES[recoveryFor(ev.id, d)].icon));
-      else if (isWeekly(ev.id)) { const w = weekTotal(ev.id, d, today); b.append(stripe(ev, n, w.goal, w.sum)); }
+      else if (wasWeekly(ev.id, d, today)) { const w = weekTotal(ev.id, d, today); b.append(stripe(ev, n, w.goal, w.sum)); }
       else b.append(stripe(ev, n, goalOn(ev.id, d)));
     }
     b.append(el('span', 'dn', Number(d.slice(8))));
@@ -592,7 +616,7 @@
         const r = el('div', 'pr' + (ev.archived ? ' gone' : '')), dot = el('i'); dot.style.background = ev.color;
         const g = goalOn(ev.id, d), em = el('em', null, v[ev.id] || 0);
         if (ev.unit === 'min') em.append(el('small', null, ' min'));
-        const w = isWeekly(ev.id) ? weekTotal(ev.id, d) : null;
+        const w = wasWeekly(ev.id, d) ? weekTotal(ev.id, d) : null;
         if (w && w.goal) em.append(el('small', null, ` · week ${w.sum}/${w.goal}${w.sum >= w.goal ? ' ✓' : ''}`));
         else if (g && !w) em.append(el('small', null, ' / ' + g));
         if (isRecovery(ev.id, d)) em.append(el('small', null, ' · ' + recoveryLabel(recoveryFor(ev.id, d))));
@@ -814,8 +838,9 @@
     log = log.filter(x => x.ex !== id);
     delete goals[id]; delete maxSet[id];
     for (const g of Object.values(dayGoals)) delete g[id];
+    for (const modes of Object.values(dayGoalModes)) delete modes[id];
     for (const [d, row] of Object.entries(recovery)) { delete row[id]; if (!Object.keys(row).length) delete recovery[d]; }
-    syncEvents(); save('events', 'log', 'goals', 'max', 'dayGoals', 'recovery');
+    syncEvents(); save('events', 'log', 'goals', 'max', 'dayGoals', 'dayGoalModes', 'recovery');
     refreshAll(); toast(ev.name + ' erased');
   }
   function newEvent(name, unit, fallback) {                // a new active event with an unused color and a fresh id
@@ -909,7 +934,7 @@
   }
   const renderNudge = () => { $('bk-nudge').hidden = !(log.length && backupAge() >= 7); };
   async function doBackup() {
-    const data = { app: 'rep-tally', v: 2, saved: new Date().toISOString(), events: allEvents, log, goals, dayGoals, maxSet, rest, recovery };
+    const data = { app: 'rep-tally', v: 2, saved: new Date().toISOString(), events: allEvents, log, goals, dayGoals, dayGoalModes, maxSet, rest, recovery };
     const file = new File([JSON.stringify(data)], `rep-tally-backup-${dayKey()}.json`, { type: 'application/json' });
     if (await shareFile(file, 'Backed up', 'Backup failed')) {
       persist(K.backup, String(Date.now()));
@@ -944,9 +969,10 @@
     if (!confirm(msg)) return;
     allEvents = newEvents; syncEvents(); log = newLog;
     goals = cleanGoals(data.goals, allEvents); maxSet = cleanMax(data.maxSet, allEvents); dayGoals = cleanDayGoals(data.dayGoals);
+    dayGoalModes = loadDayGoalModes(data.dayGoalModes);
     if (data.rest || rest.days.length) { rest = cleanRest(data.rest, rest.every); save('rest'); }   // older backups have no rest days
     recovery = cleanRecovery(data.recovery);
-    save('events', 'log', 'goals', 'max', 'dayGoals', 'recovery');
+    save('events', 'log', 'goals', 'max', 'dayGoals', 'dayGoalModes', 'recovery');
     refreshAll(); toast('Restored');
     checkMilestones(true);
   };

@@ -33,3 +33,5 @@ Recovering activities hide logging buttons, planned sets, and goal-increase sugg
 ## Browser regression checks
 
 With Node.js, Playwright, and Chromium installed, serve the app with `python -m http.server 8000`, then run `node tests/recovery.cjs`. Set `CHROMIUM_PATH` if Chromium is not at `/usr/bin/chromium`.
+
+Run `node tests/offline-update.cjs` to verify an app update followed by an offline reload. The test starts its own server.
