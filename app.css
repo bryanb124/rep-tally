@@ -344,3 +344,9 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
   body { --ex-pad: 8px 10px; --ex-gap: 6px; --total: 34px; }
   .gwrap { min-height: 110px; }
 }
+
+
+header:has(#save-warning:not([hidden])) { flex-wrap: wrap; }
+#save-warning { flex: 0 0 100%; padding: 8px; border: 1px solid var(--amber); border-radius: 10px; font-size: 13px; }
+#save-warning span { display: block; color: var(--amber); margin-bottom: 6px; }
+#save-warning button { background: var(--line); padding: 6px 10px; border-radius: 8px; }

@@ -26,7 +26,31 @@
   const K = { events: 'rep-tally-events-v1', log: 'rep-tally-v1', max: 'rep-tally-maxset-v1', goals: 'rep-tally-goals-v1',
               dayGoals: 'rep-tally-daygoals-v1', records: 'rep-tally-records-v1', backup: 'rep-tally-lastbackup-v1', recovery: 'rep-tally-recovery-v1', rest: 'rep-tally-rest-v1' };
   const read = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
-  const write = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} };
+  const pendingWrites = new Map();
+  function warnBeforeLeaving(e) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+  function showSaveStatus() {
+    $('save-warning').hidden = !pendingWrites.size;
+    if (pendingWrites.size) addEventListener('beforeunload', warnBeforeLeaving);
+    else removeEventListener('beforeunload', warnBeforeLeaving);
+  }
+  function persist(key, serialized) {
+    try {
+      localStorage.setItem(key, serialized);
+      pendingWrites.delete(key);
+    } catch {
+      pendingWrites.set(key, serialized);
+    }
+    showSaveStatus();
+  }
+  const write = (key, value) => persist(key, JSON.stringify(value));
+  $('save-retry').onclick = () => {
+    for (const [key, value] of [...pendingWrites]) persist(key, value);
+    if (!pendingWrites.size) { bkStatus(); renderNudge(); toast('Changes saved'); }
+  };
+  $('save-backup').onclick = () => doBackup();
   const save = (...what) => { for (const w of what) write(K[w], { events: allEvents, log, max: maxSet, goals, dayGoals, rest, recovery }[w]); };
 
   const MAX_EVENTS = 9;
@@ -289,6 +313,7 @@
   // =============================== pop-ups ===============================
   let toastTimer, celeTimer;
   function toast(msg) {
+    if (pendingWrites.size) msg += " · Changes not saved";
     const t = $('toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), msg.length > 30 ? 2600 : 1400);
   }
@@ -887,7 +912,7 @@
     const data = { app: 'rep-tally', v: 2, saved: new Date().toISOString(), events: allEvents, log, goals, dayGoals, maxSet, rest, recovery };
     const file = new File([JSON.stringify(data)], `rep-tally-backup-${dayKey()}.json`, { type: 'application/json' });
     if (await shareFile(file, 'Backed up', 'Backup failed')) {
-      try { localStorage.setItem(K.backup, String(Date.now())); } catch {}
+      persist(K.backup, String(Date.now()));
       bkStatus(); renderNudge();
     }
   }
@@ -1109,13 +1134,14 @@
   const APP_VERSION = document.querySelector('meta[name="app-version"]').content;
   $('ver-txt').textContent = 'Version ' + APP_VERSION;
   $('ver-btn').onclick = async () => {
+    if (pendingWrites.size) { toast('Retry saving or back up before updating'); return; }
     $('ver-btn').textContent = 'Checking…';
     try {
       const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
       if (reg) await reg.update().catch(() => {});
       const html = await fetch('./?v=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : Promise.reject());
       const m = html.match(/name="app-version" content="([^"]+)"/);
-      if (m && m[1] !== APP_VERSION) { toast('Updating to ' + m[1] + '…'); setTimeout(() => location.reload(), 600); }
+      if (m && m[1] !== APP_VERSION) { toast('Updating to ' + m[1] + '…'); setTimeout(() => { if (!pendingWrites.size) location.reload(); }, 600); }
       else toast("You're on the latest version");
     } catch { toast("Couldn't check — no connection?"); }
     $('ver-btn').textContent = 'Check for update';
