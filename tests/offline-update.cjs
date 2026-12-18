@@ -2,6 +2,7 @@ const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { readFileSync } = require('node:fs');
+const { performance } = require('node:perf_hooks');
 const path = require('node:path');
 
 (async () => {
@@ -10,6 +11,9 @@ const path = require('node:path');
   const current = html.match(/name="app-version" content="([^"]+)"/)[1];
   const previous = 'offline-test-old';
   let version = previous;
+  let delayNavigation = false;
+  let navigationRequests = 0;
+  let shellRequests = 0;
   const types = { html: 'text/html', js: 'application/javascript', css: 'text/css', json: 'application/json', png: 'image/png' };
   const server = createServer((req, res) => {
     const name = new URL(req.url, 'http://localhost').pathname.slice(1) || 'index.html';
@@ -17,7 +21,13 @@ const path = require('node:path');
       const type = types[name.split('.').pop()];
       let body = readFileSync(path.join(root, path.basename(name)));
       if (name === 'index.html' || name === 'sw.js') body = body.toString().replaceAll(current, version);
-      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }).end(body);
+      const send = () => res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }).end(body);
+      if (name === 'index.html' && !new URL(req.url, 'http://localhost').search) {
+        shellRequests++;
+        if (req.headers['sec-fetch-mode'] === 'navigate') navigationRequests++;
+        if (delayNavigation) { setTimeout(send, 4000).unref(); return; }
+      }
+      send();
     } catch { res.writeHead(404).end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -39,7 +49,18 @@ const path = require('node:path');
 
     await page.goto(url);
     await cached(previous);
+    assert.equal(navigationRequests, 1, 'a first visit uses the network');
     await add.click();
+
+    const requestsBeforeReload = shellRequests;
+    delayNavigation = true;
+    const start = performance.now();
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 2500 });
+    assert.equal(await total.textContent({ timeout: 1000 }), '10');
+    const cachedLaunchMs = Math.round(performance.now() - start);
+    assert.equal(shellRequests, requestsBeforeReload, 'a warm launch must not request HTML via navigation');
+    delayNavigation = false;
+
     await context.setOffline(true);
     await page.reload();
     assert.equal(await total.textContent(), '10');
@@ -59,7 +80,13 @@ const path = require('node:path');
     await add.click();
     assert.equal(await total.textContent(), '20');
     assert.deepEqual(errors, []);
-    console.log('Offline update checks passed');
+    await context.setOffline(false);
+    await page.evaluate(v => caches.delete('rep-tally-' + v), current);
+    const requestsBeforeMiss = shellRequests;
+    await page.reload();
+    assert.equal(shellRequests, requestsBeforeMiss + 1, 'missing shell falls back to the network');
+    assert.equal(await total.textContent(), '20');
+    console.log(`Cache-first launch (${cachedLaunchMs} ms), cache miss, offline use and update checks passed`);
   } finally {
     await browser?.close();
     server.close();

@@ -1154,22 +1154,54 @@
   buildCards();
   render();
   checkMilestones(true);
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
+  const workers = 'serviceWorker' in navigator ? navigator.serviceWorker : null;
+  const registration = workers?.register('sw.js', { updateViaCache: 'none' }).catch(() => null);
+  if (workers?.controller) registration.then(reg => reg?.update()).catch(() => {});
 
-  // "Check for update" fetches the latest page and reloads if its version differs from this one
+  // Ask the actual controller, not just the server, which release a reload would use.
+  async function waitForRelease(version) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const controller = workers.controller;
+      if (controller) {
+        const installed = await new Promise(resolve => {
+          const channel = new MessageChannel();
+          const finish = value => { clearTimeout(timeout); channel.port1.close(); resolve(value); };
+          const timeout = setTimeout(() => finish(null), 250);
+          channel.port1.onmessage = e => finish(e.data);
+          try { controller.postMessage('rep-tally-version', [channel.port2]); }
+          catch { finish(null); }
+        });
+        if (installed === version && workers.controller === controller) return true;
+      }
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    return false;
+  }
+
   const APP_VERSION = document.querySelector('meta[name="app-version"]').content;
   $('ver-txt').textContent = 'Version ' + APP_VERSION;
   $('ver-btn').onclick = async () => {
     if (pendingWrites.size) { toast('Retry saving or back up before updating'); return; }
-    $('ver-btn').textContent = 'Checking…';
+    const button = $('ver-btn');
+    button.disabled = true;
+    button.textContent = 'Checking…';
     try {
-      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
-      if (reg) await reg.update().catch(() => {});
       const html = await fetch('./?v=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : Promise.reject());
-      const m = html.match(/name="app-version" content="([^"]+)"/);
-      if (m && m[1] !== APP_VERSION) { toast('Updating to ' + m[1] + '…'); setTimeout(() => { if (!pendingWrites.size) location.reload(); }, 600); }
-      else toast("You're on the latest version");
+      const version = html.match(/name="app-version" content="([^"]+)"/)?.[1];
+      if (!version) throw new Error('Missing release version');
+      if (version === APP_VERSION) { toast("You're on the latest version"); return; }
+
+      const reg = await registration;
+      if (reg) {
+        await reg.update();
+        if (!await waitForRelease(version)) { toast('Update not ready yet. Try again shortly.'); return; }
+      } else if (workers?.controller) {
+        toast('Update not ready yet. Try again shortly.'); return;
+      }
+      if (pendingWrites.size) { toast('Retry saving or back up before updating'); return; }
+      location.reload();
     } catch { toast("Couldn't check — no connection?"); }
-    $('ver-btn').textContent = 'Check for update';
+    finally { button.disabled = false; button.textContent = 'Check for update'; }
   };
 })();
